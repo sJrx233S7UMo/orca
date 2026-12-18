@@ -1,5 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { saveCustomKeys, removeCustomKey, readStoredCustomKeys } from './terminal-custom-keys'
+import {
+  saveCustomKeys,
+  removeCustomKey,
+  readStoredCustomKeys,
+  persistPageCustomKeys
+} from './terminal-custom-keys'
 
 const initialRows = '[{"id":"custom-1","label":"demo","bytes":"","enter":true,"secret":true}]'
 const storage = vi.hoisted(() => ({
@@ -23,13 +28,14 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   }
 }))
 vi.mock('./terminal-secret-store', () => ({
+  removePageSecretKey: null,
   OrcaSecretKeys: {
     deleteSecret: async () => {
       storage.encrypted = false
     }
   }
 }))
-vi.mock('react-native', () => ({}))
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }))
 vi.mock('../../i18n/mobile-i18n', () => ({}))
 
 it('keeps keys added after the settings snapshot was taken', async () => {
@@ -47,4 +53,14 @@ it('preserves the encrypted secret when page storage silently refuses a removal'
   await removeCustomKey('custom-1')
   expect(storage.rows).toBe('[]')
   expect(storage.encrypted).toBe(false)
+})
+
+it('keeps native secret metadata authoritative across stale or forged page writes', async () => {
+  storage.accept = true
+  expect(await persistPageCustomKeys('[]')).toEqual(JSON.parse(initialRows))
+  const forged =
+    '[{"id":"custom-1","label":"replacement","bytes":"dummy","enter":false,"secret":true,"visible":false},{"id":"custom-2","label":"new","bytes":"","enter":true,"secret":true}]'
+  expect(await persistPageCustomKeys(forged)).toEqual([
+    { id: 'custom-1', label: 'demo', bytes: '', enter: true, secret: true, visible: false }
+  ])
 })

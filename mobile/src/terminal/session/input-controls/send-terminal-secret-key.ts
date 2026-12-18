@@ -1,15 +1,14 @@
-import { parseExecutionHostId } from '../../../../../src/shared/execution-host/execution-host'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useLayoutEffect, useRef } from 'react'
 import { translate } from '../../../i18n/mobile-i18n'
 import { useWorkspaceExecutionHost } from '../../../navigation/workspace-execution-host'
 import { useWorkspaceHostName } from '../../../worktree/execution-hosts/use-workspace-host-name'
+import { secretKeyRoute } from '../../key-input/secret-key-route'
 import {
-  secretKeyRoute,
-  sameSecretKeyRoute,
-  secretKeySendOptions,
-  type SecretKeyRoute
-} from '../../key-input/secret-key-route'
+  hostStatusProbe,
+  readProbedHostCapabilities
+} from '../../../transport/connection/host-status-probe-operations'
+import { AppState, Platform } from 'react-native'
 import { readStoredCustomKeys, type CustomKey } from '../../key-input/terminal-custom-keys'
 import type { MobileSessionTerminalWebviewModel } from '../use-mobile-session-terminal-webview'
 import { resolveCustomKeyInput, reportSecretKeyError } from '../../key-input/terminal-secret-keys'
@@ -64,15 +63,15 @@ export function useTerminalSecretKeySender(scope: MobileSessionTerminalWebviewMo
     if (!client) {
       return false
     }
-    const parsed = parseExecutionHostId(host)
-    const executionHost = parsed?.kind === 'runtime' ? parsed.id : null
-    if (Boolean(scope.workspaceServer) !== Boolean(executionHost) || !name.trim()) {
+    if ((host !== undefined && host !== 'local') || scope.workspaceServer || !name.trim()) {
       return false
     }
     selection.current ??= new AbortController()
     const { signal } = selection.current
     const generation = client.getGeneration?.()
     const connectedAt = client.getLastConnectedAt()
+    const path = client.getActivePath?.()
+    const deviceToken = deviceTokenRef.current
     const current = () =>
       !signal.aborted &&
       isDeliveryTargetCurrent() &&
@@ -81,14 +80,17 @@ export function useTerminalSecretKeySender(scope: MobileSessionTerminalWebviewMo
       activeSessionTabTypeRef.current === 'terminal' &&
       connStateRef.current === 'connected' &&
       client.getGeneration?.() === generation &&
-      client.getLastConnectedAt() === connectedAt
+      client.getLastConnectedAt() === connectedAt &&
+      client.getActivePath?.() === path &&
+      deviceTokenRef.current === deviceToken &&
+      (Platform.OS === 'web' || AppState.currentState === 'active')
     if (!current()) {
       return false
     }
-    let interaction: number | undefined
+    let interaction = scope.getLiveInteractionGeneration()
     const stillCurrent = () => current() && interaction === scope.getLiveInteractionGeneration()
     const prepare = async () => {
-      if (!current()) {
+      if (!stillCurrent()) {
         return false
       }
       const flush = scope.flushPendingLiveInputBeforeExternalSend(targetHandle)
@@ -99,22 +101,22 @@ export function useTerminalSecretKeySender(scope: MobileSessionTerminalWebviewMo
       terminalRefs.current.get(targetHandle)?.resetPredictiveEcho?.()
       return true
     }
-    const deliver = async (input: string | NativeInputWrite, route?: SecretKeyRoute) => {
+    const deliver = async (input: string | NativeInputWrite) => {
       const nativeWrite = typeof input === 'function' ? input : undefined
       const reply = await sendTerminalOrderedInput(
         client,
-        buildTerminalSendParams({
-          terminal: targetHandle,
-          text: typeof input === 'string' ? input : '',
-          enter: false,
-          deviceToken: deviceTokenRef.current
-        }),
-        route ? secretKeySendOptions(route) : TERMINAL_INPUT_SEND_OPTIONS,
         {
-          nativeWrite,
-          cancelIfStale: () =>
-            nativeWrite ? !current() : !stillCurrent() || route?.installationCurrent?.() === false
-        }
+          ...buildTerminalSendParams({
+            terminal: targetHandle,
+            text: typeof input === 'string' ? input : '',
+            enter: false,
+            deviceToken
+          }),
+          requireLocalPty: true,
+          requireWriteSettlement: true
+        },
+        TERMINAL_INPUT_SEND_OPTIONS,
+        { nativeWrite, cancelIfStale: () => !stillCurrent() }
       ).catch(() => null)
       if (reply === cancelledInput) {
         return false
@@ -130,42 +132,45 @@ export function useTerminalSecretKeySender(scope: MobileSessionTerminalWebviewMo
         return await sendPageSecret(
           key.id,
           targetHandle,
-          executionHost,
+          null,
           prepare,
-          current,
+          stillCurrent,
           signal,
           deliver
         )
       }
-      const resolveRoute = () =>
-        scope.pairedHostClient &&
-        secretKeyRoute(
-          scope.pairedHostClient,
-          name,
-          scope.workspaceServer?.desktopCapabilities ?? [],
-          executionHost
-        )
-      const target = await resolveRoute()
-      if (target?.client !== client || !current()) {
+      if (
+        Platform.OS !== 'android' ||
+        scope.pairedHostClient !== client ||
+        AppState.currentState !== 'active' ||
+        (path !== 'lan' && path !== 'tailscale') ||
+        connectedAt === null ||
+        !deviceToken
+      ) {
+        return false
+      }
+      const status = await hostStatusProbe.request(client, {}, TERMINAL_INPUT_SEND_OPTIONS)
+      const target = secretKeyRoute(client, name, readProbedHostCapabilities(status) ?? [], null)
+      if (!stillCurrent()) {
         return false
       }
       const { bytes } = await resolveCustomKeyInput(key, target.name)
-      if (!current() || !sameSecretKeyRoute(target, await resolveRoute())) {
+      if (!stillCurrent() || AppState.currentState !== 'active') {
         return false
       }
       const stored = (await readStoredCustomKeys()).some(
-        (item) => item.id === key.id && item.secret
+        (item) => item.id === key.id && item.secret && item.secretStoreId === key.secretStoreId
       )
       if (!stored || !(await prepare()) || !current()) {
         return false
       }
-      return await deliver(bytes, target)
+      return await deliver(bytes)
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ERR_RELAY_UNSUPPORTED') {
         scope.showToast(
           translate(
             'components.customKeyModal.secretRelayUnsupported',
-            'Update Orca on the paired computer to use secret keys on this server.'
+            'Secret keys require a direct connection to an up-to-date paired computer.'
           ),
           4000
         )

@@ -38,15 +38,8 @@ function promptTitle(label: string): string {
   return translate('components.customKeyModal.secretPrompt', 'Unlock “{{label}}”', { label })
 }
 
-export async function storeSecretKey(id: string, label: string, value: string): Promise<void> {
-  if (!OrcaSecretKeys) {
-    throw new Error('Secret keys need a newer Orca build')
-  }
-  await OrcaSecretKeys.storeSecret(id, value, Platform.OS === 'web' ? label : promptTitle(label))
-}
-
 export async function deleteSecretKey(id: string): Promise<void> {
-  if (!OrcaSecretKeys) {
+  if (Platform.OS !== 'android' || !OrcaSecretKeys) {
     return
   }
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -80,7 +73,11 @@ export async function resolveCustomKeyInput(
       code: 'ERR_AUTH_UNAVAILABLE'
     })
   }
-  const value = await OrcaSecretKeys.readSecret(key.id, promptTitle(key.label), destination)
+  const value = await OrcaSecretKeys.readSecret(
+    key.secretStoreId ?? key.id,
+    promptTitle(key.label),
+    destination
+  )
   return { bytes: key.enter ? `${value}\r` : value, secret: true }
 }
 

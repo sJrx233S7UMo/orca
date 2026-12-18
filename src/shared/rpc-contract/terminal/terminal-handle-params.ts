@@ -203,6 +203,7 @@ export const TerminalSend = lazyZodSchema(() =>
     agentPrompt: z.literal(true).optional(),
     // Older hosts strip this and omit the proof; callers read their whole-write `accepted` verdict.
     requireWriteSettlement: z.literal(true).optional(),
+    requireLocalPty: z.literal(true).optional(),
     // Why: waiting observes the same prompt receipt; it never authorizes a second write.
     waitSubmitMs: z.number().int().min(0).max(3_600_000).optional(),
     resolvedLaunchDraft: z

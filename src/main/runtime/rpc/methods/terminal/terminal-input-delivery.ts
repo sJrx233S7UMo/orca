@@ -233,3 +233,24 @@ export function assertTerminalSendExactPtyBinding(
   }
   throw new Error('terminal_guard_not_writable')
 }
+
+export function terminalSendPtyGuard(
+  runtime: OrcaRuntimeService,
+  terminal: string,
+  localPty: string | null,
+  startupDialog: Parameters<OrcaRuntimeService['claimStartupDialogChoice']>[1] | undefined
+) {
+  if (!localPty && startupDialog === undefined) {
+    return undefined
+  }
+  return (ptyId?: string): void => {
+    if (
+      (localPty &&
+        (ptyId !== localPty || runtime.getDirectLocalPtyForHandle(terminal) !== localPty)) ||
+      (startupDialog !== undefined &&
+        (!ptyId || !runtime.claimStartupDialogChoice(ptyId, startupDialog)))
+    ) {
+      throw new Error('terminal_guard_not_writable')
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { removePageSecretKey } from './terminal-secret-store'
 import { deleteSecretKey } from './terminal-secret-keys'
 import { persistMirroredReadBack, subscribeMirroredKey } from '../../storage/mirrored-storage-keys'
 import {
@@ -6,7 +7,7 @@ import {
   TERMINAL_KITTY_ALT_ENTER_INPUT
 } from '../../../../src/shared/terminal/protocol/input-modes/terminal-modified-enter-encoding'
 
-const CUSTOM_ACCESSORY_KEYS_STORAGE_KEY = 'orca:custom-accessory-keys'
+export const CUSTOM_ACCESSORY_KEYS_STORAGE_KEY = 'orca:custom-accessory-keys'
 
 export type CustomKey = {
   id: string
@@ -16,6 +17,7 @@ export type CustomKey = {
   enter: boolean
   visible?: boolean
   secret?: boolean
+  secretStoreId?: string
 }
 
 function isCustomKey(value: unknown): value is CustomKey {
@@ -31,7 +33,8 @@ function isCustomKey(value: unknown): value is CustomKey {
     'enter' in value &&
     typeof value.enter === 'boolean' &&
     (!('visible' in value) || typeof value.visible === 'boolean') &&
-    (!('secret' in value) || typeof value.secret === 'boolean')
+    (!('secret' in value) || typeof value.secret === 'boolean') &&
+    (!('secretStoreId' in value) || typeof value.secretStoreId === 'string')
   )
 }
 
@@ -50,7 +53,15 @@ function upgradeSavedModifiedEnter(key: CustomKey): CustomKey {
 function parseStoredCustomKeys(raw: string | null): CustomKey[] {
   try {
     const parsed: unknown = JSON.parse(raw ?? '[]')
-    return Array.isArray(parsed) ? parsed.filter(isCustomKey).map(upgradeSavedModifiedEnter) : []
+    return Array.isArray(parsed)
+      ? parsed
+          .filter(isCustomKey)
+          .map(({ id, label, bytes, enter, visible, secret, secretStoreId }) =>
+            secret
+              ? { id, label, bytes: '', enter, visible, secret, secretStoreId }
+              : upgradeSavedModifiedEnter({ id, label, bytes, enter, visible })
+          )
+      : []
   } catch {
     return []
   }
@@ -125,11 +136,37 @@ export function updateStoredCustomKeys(
 export function removeCustomKey(id: string): Promise<CustomKey[]> {
   return inCustomKeysWriteTurn(async () => {
     const keys = await readStoredCustomKeys()
+    const secret = keys.find((key) => key.id === id && key.secret)
     const updated = keys.filter((key) => key.id !== id)
+    if (secret && removePageSecretKey) {
+      await removePageSecretKey(id)
+      return updated
+    }
     await writeCustomKeys(updated)
-    if (keys.some((key) => key.id === id && key.secret)) {
-      await deleteSecretKey(id)
+    if (secret) {
+      await deleteSecretKey(secret.secretStoreId ?? secret.id)
     }
     return updated
+  })
+}
+
+// The page owns ordinary keys and layout; only the native editor can change secret metadata.
+export function persistPageCustomKeys(raw: string | null): Promise<CustomKey[]> {
+  return updateStoredCustomKeys((stored) => {
+    const secrets = new Map(stored.filter((key) => key.secret).map((key) => [key.id, key]))
+    const seen = new Set<string>()
+    const updated = parseStoredCustomKeys(raw).flatMap((incoming) => {
+      if (seen.has(incoming.id)) {
+        return []
+      }
+      seen.add(incoming.id)
+      const secret = secrets.get(incoming.id)
+      if (secret) {
+        secrets.delete(incoming.id)
+        return [{ ...secret, visible: incoming.visible }]
+      }
+      return incoming.secret ? [] : [incoming]
+    })
+    return [...updated, ...secrets.values()]
   })
 }

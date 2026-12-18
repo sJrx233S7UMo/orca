@@ -26,10 +26,15 @@ async function request(params: SecretKeyRequest) {
 }
 
 export const OrcaSecretKeys = {
-  canAuthenticate: () => request({ action: 'available' }).then((result) => result.ok),
-  storeSecret: (id: string, value: string, label: string) =>
-    request({ action: 'store', id, value, label }),
-  deleteSecret: (id: string) => request({ action: 'delete', id })
+  canAuthenticate: () => request({ action: 'available' }).then((result) => result.ok)
+}
+
+export async function removePageSecretKey(id: string): Promise<void> {
+  await request({ action: 'delete', id })
+}
+
+export async function requestSecretKeyEditor(id?: string): Promise<void> {
+  await request({ action: 'edit', id })
 }
 
 export async function sendPageSecret(

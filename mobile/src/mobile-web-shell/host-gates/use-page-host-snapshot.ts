@@ -1,3 +1,7 @@
+import {
+  CUSTOM_ACCESSORY_KEYS_STORAGE_KEY,
+  persistPageCustomKeys
+} from '../../terminal/key-input/terminal-custom-keys'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadHosts } from '../../host-catalog/host-store'
 import type { BridgeInitHost } from '../bridge/protocol/bridge-envelope'
@@ -114,9 +118,15 @@ export function usePageHostSnapshot(
       if (!isPageStorageKeyForRoute(key, hostId, routePathname, hostArea)) {
         return
       }
+      if (key === CUSTOM_ACCESSORY_KEYS_STORAGE_KEY) {
+        void persistPageCustomKeys(value).catch(() => {
+          void refreshStorage().catch(() => {})
+        })
+        return
+      }
       writeMirroredStorage(key, value)
     },
-    [hostArea, hostId, routePathname]
+    [hostArea, hostId, refreshStorage, routePathname]
   )
 
   const readWorkspaceKey = useCallback(

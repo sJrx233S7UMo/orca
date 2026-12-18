@@ -1,3 +1,4 @@
+import { useShellNativeVerbs } from './native-capabilities/use-shell-native-verbs'
 import { useEffect, useLayoutEffect } from 'react'
 import { Alert, Linking, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -18,17 +19,15 @@ import type { MobileWebShellUpdateNotice } from './session/mobile-web-shell-sess
 import { useMobileWebShellDroppedFrames } from './diagnostics/mobile-web-shell-dev-facts'
 import { ShellDevFacts } from './presentation/ShellDevFacts'
 import { cancelledShellNavigationTarget } from './routing/cancelled-navigation-target'
+import {
+  NativeSecretKeyEditor,
+  useNativeSecretKeyEditor
+} from './native-capabilities/NativeSecretKeyEditor'
 import { playPageHaptic } from './native-capabilities/page-haptics'
 import { useMobileWebShellBridge } from './page-document/use-mobile-web-shell-bridge'
 import type { MobileWebShellRuntime } from './session/mobile-web-shell-runtime'
 import { useKeyboardOcclusion } from '../platform/keyboard/keyboard-occlusion'
-import { useNativeDeviceVerbs } from '../platform/use-native-device-verbs'
-import { useNativeHostFileVerbs } from '../platform/host-file-handoff/use-native-host-file-verbs'
-import { useNativeImageActions } from '../platform/image-actions/native-image-actions'
-import { processDeviceStore } from '../device-store/device-store'
-import { serveDeviceStoreVerb } from './native-capabilities/device-store-verb-server'
 import { keepPairConfirmServerName } from '../pairing/pair-confirm-server-name'
-import { BRIDGE_STORE_VERB } from './bridge/native-capabilities/bridge-store-verb'
 import { useShellPageBack } from './routing/use-shell-page-back'
 import { useShellConnectorReturnOwner } from './session/shell-connector-returns'
 import { useShellStackPop } from './routing/use-shell-stack-pop'
@@ -43,12 +42,7 @@ import { isHostRouteOf } from './routing/page-route-policy'
 import { isStandaloneSessionHref } from '../navigation/host-stack-navigation'
 import { nativeSessionReturn, nativeStackReturn } from './routing/native-stack-return'
 import { useResponsiveLayout } from '../layout/responsive-layout'
-import {
-  isBridgeHostFileVerb,
-  storageReadParamsSchema,
-  type BridgeNativeVerb
-} from './bridge/native-capabilities/bridge-native-verbs'
-import { ShellPageCover } from './presentation/ShellWaitingFrame'
+import { ShellPageCover, shellOpeningLabel } from './presentation/ShellWaitingFrame'
 import { ShellStateScreen } from './presentation/ShellStateScreen'
 import {
   useReportedShellOverlayLoad,
@@ -164,25 +158,7 @@ export function MobileWebShellScreen({
     writeStorage,
     readWorkspaceKey
   } = usePageHostSnapshot(hostId, route.pathname, ownsHostArea)
-  // Create the media registry before the bridge; staged files belong to this page session.
-  const serveDeviceVerb = useNativeDeviceVerbs(
-    readySessionId,
-    hostId,
-    routeGrants.includes('native.media.skipped')
-  )
-  const serveHostFile = useNativeHostFileVerbs(hostId, readySessionId)
-  const serveImageAction = useNativeImageActions(readySessionId)
-  // Read the shell's storage for this host.
-  const serveNativeVerb = (verb: BridgeNativeVerb, params: unknown): Promise<unknown> =>
-    verb === 'native.storage.read'
-      ? readWorkspaceKey(storageReadParamsSchema.parse(params).key).then((value) => ({ value }))
-      : isBridgeHostFileVerb(verb)
-        ? serveHostFile(verb, params)
-        : verb === 'native.image.act'
-          ? serveImageAction(params)
-          : verb === BRIDGE_STORE_VERB
-            ? serveDeviceStoreVerb(processDeviceStore(), hostId, params)
-            : serveDeviceVerb(verb, params)
+  const serveNativeVerb = useShellNativeVerbs(readySessionId, hostId, routeGrants, readWorkspaceKey)
   // Both externalLink and cancelled navigation use this filtered opener. Report device-handler failure without throwing from a native frame callback; neither path has a reply.
   const openUrlForPage = (url: string) => {
     void Linking.openURL(url).catch((error: unknown) => {
@@ -250,9 +226,12 @@ export function MobileWebShellScreen({
     openPageRoute
   )
 
+  const editor = useNativeSecretKeyEditor(readySessionId, pageRoute.pathname, overlay)
   const bridge = useMobileWebShellBridge({
     hostId,
     hostStatus,
+    isFocused: () => navigation.isFocused(),
+    openSecretKeyEditor: editor.open,
     route: pageRoute,
     safeAreaInsets: pageInsets,
     keyboardInset,
@@ -361,12 +340,14 @@ export function MobileWebShellScreen({
     }
   }, [hostId, unreadable])
 
+  const openingLabel = shellOpeningLabel(route, t)
   if (overlay && state.kind !== 'ready') {
     return null
   }
   if (state.kind !== 'ready') {
     return (
       <ShellStateScreen
+        openingLabel={openingLabel}
         hostId={hostId}
         state={state}
         onRetry={() => {
@@ -431,17 +412,15 @@ export function MobileWebShellScreen({
           }
         }}
       />
-      {overlay ? null : <ShellPageCover visible={pageFrame === 'unpainted'} />}
+      {overlay ? null : <ShellPageCover label={openingLabel} visible={pageFrame === 'unpainted'} />}
+      {editor.edit && <NativeSecretKeyEditor edit={editor.edit} onClose={editor.close} />}
       <ShellDevFacts state={state} droppedBinaryFrames={droppedBinaryFrames} />
     </View>
   )
 }
 
 const stylesSheet = themedStyleSheet((colors) => ({
-  shellRoot: {
-    flex: 1,
-    backgroundColor: colors.bgBase
-  },
+  shellRoot: { flex: 1, backgroundColor: colors.bgBase },
   shellView: { flex: 1 },
   unpaintedOverlay: { opacity: 0 }
 }))

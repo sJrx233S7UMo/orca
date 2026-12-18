@@ -1,3 +1,4 @@
+import { DIRECT_TERMINAL_SECRET_KEY_CAPABILITY } from '../../../../src/shared/terminal/protocol/direct-terminal-secret-key-capability'
 import { createFakeRpcClient } from '../test-support/bridge-host-test-fakes'
 import {
   createFakeBridgePortPair,
@@ -14,7 +15,9 @@ import { createSecretKeySession } from './serve-secret-key'
 import { secretKeyParams, secretKeyResult } from '../bridge/native-capabilities/bridge-secret-keys'
 
 const { unlock } = vi.hoisted(() => ({ unlock: vi.fn<() => Promise<string>>() }))
-vi.mock('../../../modules/orca-secret-keys/src', () => ({ OrcaSecretKeys: { readSecret: unlock } }))
+vi.mock('../../../modules/orca-secret-keys/src', () => ({
+  OrcaSecretKeys: { readSecret: unlock, canAuthenticate: () => true }
+}))
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   AppState: { currentState: 'active' }
@@ -29,44 +32,27 @@ vi.mock('../../terminal/key-input/terminal-custom-keys', () => ({
 it('keeps unlocked text out of page replies and discards it across a reconnect', async () => {
   let generation = 1
   const delivered: unknown[] = []
-  let installationId = 'first'
   const client: RpcClient = {
     ...createFakeRpcClient(),
     getGeneration: () => generation,
-    sendRequest: async (method, params, options) => {
-      if (method === 'mobileRelay.hosts.list') {
-        return {
-          id: 'list',
-          ok: true,
-          result: {
-            hosts: [
-              {
-                hostId: 'runtime:box',
-                label: 'Box',
-                health: 'available',
-                relay: 'ready',
-                installationId
-              }
-            ]
-          }
-        }
-      }
+    getActivePath: () => 'lan',
+    getLastConnectedAt: () => 1,
+    sendRequest: async (_method, params, options) => {
       await Promise.resolve()
       options?.beforeSend?.()
       delivered.push({ params, envelope: options?.envelope })
       return { id: 'send', ok: true, result: { send: { accepted: true } } }
     }
   }
-  const capabilities = ['mobile.desktop-relay.v1', 'mobile.relay-terminal-installation.v1']
-  const route = (host: `runtime:${string}` | null) =>
-    secretKeyRoute(client, 'computer', capabilities, host)
+  const capabilities = [DIRECT_TERMINAL_SECRET_KEY_CAPABILITY]
+  const route = (host: string | null) => secretKeyRoute(client, 'computer', capabilities, host)
   const { serve } = createSecretKeySession(
     route,
-    () => null,
+    () => 'paired-device',
     () => true
   )
   const send = () =>
-    serve({ action: 'authorize', executionHost: 'runtime:box', id: 'custom-1', terminal: 'term-1' })
+    serve({ action: 'authorize', executionHost: null, id: 'custom-1', terminal: 'term-1' })
   unlock.mockImplementationOnce(async () => {
     generation++
     return 'stale'
@@ -89,22 +75,14 @@ it('keeps unlocked text out of page replies and discards it across a reconnect',
   await serve({ action: 'cancel', ticket: abandoned })
   await serve({ action: 'commit', ticket: abandoned })
   expect(delivered).toEqual([])
-  const replaced = await authorize()
-  installationId = 'replacement'
-  expect(await serve({ action: 'validate', ticket: replaced })).toEqual({
-    ok: false,
-    code: 'ERR_AUTH_CANCELLED'
-  })
   const changedAfterValidation = await authorize()
   expect(await serve({ action: 'validate', ticket: changedAfterValidation })).toEqual({ ok: true })
-  installationId = 'different'
-  await route('runtime:box')
+  generation++
   expect(await serve({ action: 'commit', ticket: changedAfterValidation })).toEqual({
     ok: false,
     code: 'ERR_AUTH_CANCELLED'
   })
   expect(delivered).toEqual([])
-  installationId = 'replacement'
   const active = await authorize()
   expect(await serve({ action: 'validate', ticket: active })).toEqual({ ok: true })
   expect(await serve({ action: 'commit', ticket: active })).toEqual({ ok: true })
@@ -114,8 +92,15 @@ it('keeps unlocked text out of page replies and discards it across a reconnect',
   })
   expect(delivered).toEqual([
     {
-      params: { terminal: 'term-1', text: 'example\r', enter: false, requireWriteSettlement: true },
-      envelope: { executionHost: 'runtime:box', expectedRelayInstallationId: 'replacement' }
+      params: {
+        terminal: 'term-1',
+        text: 'example\r',
+        enter: false,
+        requireWriteSettlement: true,
+        requireLocalPty: true,
+        client: { id: 'paired-device', type: 'mobile' }
+      },
+      envelope: undefined
     }
   ])
   const switching = await authorize()
@@ -131,6 +116,7 @@ it('releases page input on a switch before validation or native cancellation ret
   const delivered: unknown[] = []
   const client: RpcClient = {
     ...createFakeRpcClient(),
+    getLastConnectedAt: () => 1,
     sendRequest: async (_method, params, options) => {
       options?.beforeSend?.()
       delivered.push(params)
@@ -148,7 +134,7 @@ it('releases page input on a switch before validation or native cancellation ret
       }
       return { client, name: 'computer' }
     },
-    () => null,
+    () => 'paired-device',
     () => true
   )
   const pair = createFakeBridgePortPair({
@@ -193,7 +179,14 @@ it('releases page input on a switch before validation or native cancellation ret
       )
     ).toBe(true)
     expect(delivered).toEqual([
-      { terminal: 'term-2', text: 'current\r', enter: false, requireWriteSettlement: true }
+      {
+        terminal: 'term-2',
+        text: 'current\r',
+        enter: false,
+        requireWriteSettlement: true,
+        requireLocalPty: true,
+        client: { id: 'paired-device', type: 'mobile' }
+      }
     ])
     expect(pair.toPage.join('')).not.toContain('discard after switch')
   } finally {
@@ -206,7 +199,7 @@ it('releases page input on a switch before validation or native cancellation ret
 it('settles native validation when the ticket is cleared during a host refresh', async () => {
   const started = Promise.withResolvers<void>()
   const refresh = Promise.withResolvers<void>()
-  const client = createFakeRpcClient()
+  const client = { ...createFakeRpcClient(), getLastConnectedAt: () => 1 }
   let checking = false
   const session = createSecretKeySession(
     async () => {
@@ -216,7 +209,7 @@ it('settles native validation when the ticket is cleared during a host refresh',
       }
       return { client, name: 'computer' }
     },
-    () => null,
+    () => 'paired-device',
     () => true
   )
   try {
@@ -244,10 +237,10 @@ it('settles native validation when the ticket is cleared during a host refresh',
 })
 
 it('reports an unsupported desktop through the secret bridge before unlocking', async () => {
-  const client = createFakeRpcClient()
+  const client = { ...createFakeRpcClient(), getLastConnectedAt: () => 1 }
   const session = createSecretKeySession(
     (host) => secretKeyRoute(client, 'computer', ['mobile.desktop-relay.v1'], host),
-    () => null,
+    () => 'paired-device',
     () => true
   )
   const result = await session.serve({
@@ -257,4 +250,37 @@ it('reports an unsupported desktop through the secret bridge before unlocking', 
     terminal: 'term-1'
   })
   expect(secretKeyResult.parse(result)).toEqual({ ok: false, code: 'ERR_RELAY_UNSUPPORTED' })
+})
+
+it('rejects a WebView request containing a secret value before crossing the bridge', () => {
+  expect(
+    secretKeyParams.safeParse({ action: 'store', id: 'custom-1', label: 'Demo', value: 'dummy' })
+      .success
+  ).toBe(false)
+})
+
+it('rejects old, relayed, unknown and remote targets before unlocking', async () => {
+  const direct = { ...createFakeRpcClient(), getActivePath: () => 'lan' as const }
+  const relay = { ...direct, getActivePath: () => 'relay' as const }
+  for (const [client, capabilities, host] of [
+    [direct, [], null],
+    [relay, [DIRECT_TERMINAL_SECRET_KEY_CAPABILITY], null],
+    [createFakeRpcClient(), [DIRECT_TERMINAL_SECRET_KEY_CAPABILITY], null],
+    [direct, [DIRECT_TERMINAL_SECRET_KEY_CAPABILITY], 'runtime:box']
+  ] as const) {
+    const session = createSecretKeySession(
+      () => secretKeyRoute(client, 'computer', capabilities, host),
+      () => 'paired-device',
+      () => true
+    )
+    expect(
+      await session.serve({
+        action: 'authorize',
+        executionHost: host,
+        id: 'custom-1',
+        terminal: 'term-1'
+      })
+    ).toEqual({ ok: false, code: 'ERR_RELAY_UNSUPPORTED' })
+    session.dispose()
+  }
 })

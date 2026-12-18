@@ -20,6 +20,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.launch
 
 private const val PREFS_NAME = "orca_secret_keys"
 private const val KEY_ALIAS_PREFIX = "orca.secret-key."
@@ -58,17 +59,28 @@ class OrcaSecretKeysModule : Module() {
       if (!beginPrompt(promise)) return@AsyncFunction
       try {
         val alias = aliasFor(id)
-        // Re-registering replaces any key left invalidated by an enrollment change.
-        deleteEntry(id)
+        if (keyStore().containsAlias(alias) || prefs().contains(id)) {
+          promise.fail("ERR_SECRET_EXISTS", "The secret already exists", null)
+          return@AsyncFunction
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, createKey(alias))
         authenticate(promptTitle, cipher, promise) { unlocked ->
           val ciphertext = unlocked.doFinal(value.toByteArray(StandardCharsets.UTF_8))
-          prefs().edit()
-            .putString(id, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-            .putString("$id.iv", Base64.encodeToString(unlocked.iv, Base64.NO_WRAP))
-            .apply()
-          promise.complete(null)
+          val iv = unlocked.iv
+          appContext.backgroundCoroutineScope.launch {
+            try {
+              check(prefs().edit()
+                .putString(id, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .putString("$id.iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                .commit())
+              promise.complete(null)
+            } catch (error: Exception) {
+              promise.fail(errorCode(error), "Could not store the secret", error)
+            }
+          }.invokeOnCompletion { cause ->
+            if (cause != null) promise.fail("ERR_AUTH_CANCELLED", "Secret storage was cancelled", null)
+          }
         }
       } catch (error: Exception) {
         promise.fail(errorCode(error), error.message ?: "Could not store the secret", error)

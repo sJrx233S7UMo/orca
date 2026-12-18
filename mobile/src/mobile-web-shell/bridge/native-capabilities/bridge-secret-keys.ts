@@ -1,16 +1,11 @@
 import * as z from 'zod'
 
-export const SECRET_KEY_VERB = 'native.terminal.secret'
-const id = z.string().regex(/^custom-[0-9]{1,20}$/)
+export const SECRET_KEY_VERB = 'native.terminal.secret.direct'
+const id = z.string().regex(/^custom-(?:[0-9]{1,20}|[0-9a-f-]{36})$/)
 
 export const secretKeyParams = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('available') }),
-  z.strictObject({
-    action: z.literal('store'),
-    id,
-    value: z.string().min(1).max(16384),
-    label: z.string().min(1).max(512)
-  }),
+  z.strictObject({ action: z.literal('edit'), id: id.optional() }),
   z.strictObject({ action: z.literal('delete'), id }),
   z.strictObject({
     action: z.literal('authorize'),

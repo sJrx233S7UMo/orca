@@ -14,6 +14,7 @@ import {
   commitMobileInputFloorClaim,
   getTerminalSendGuardRefusedReason,
   terminalInputSourceForClient,
+  terminalSendPtyGuard,
   isTerminalSendGuardNotWritable,
   resolveMobileFloorClientId,
   validateMobileQueryReplyClientId,
@@ -66,6 +67,12 @@ export const TERMINAL_SEND_METHODS = [
         },
         assertSequenceBinding
       ) => {
+        const localPty = params.requireLocalPty
+          ? runtime.getDirectLocalPtyForHandle(params.terminal)
+          : null
+        if (params.requireLocalPty && !localPty) {
+          return refusedSend(params.terminal)
+        }
         const inputSource = terminalInputSourceForClient(params.client, caller)
         await assertTerminalSendTextsWithinLimit(params)
         if (params.text) {
@@ -171,28 +178,24 @@ export const TERMINAL_SEND_METHODS = [
             return refusedSend(params.terminal, refusedReason)
           }
         }
-        const { requireStartupDialog } = params
-        // Checked right before the bytes go out: the card's keys are aimed from the screen it was read off.
-        const assertStartupDialogCurrent =
-          requireStartupDialog !== undefined
-            ? (ptyId?: string): void => {
-                if (!ptyId || !runtime.claimStartupDialogChoice(ptyId, requireStartupDialog)) {
-                  throw new Error('terminal_guard_not_writable')
-                }
-              }
-            : undefined
+        const assertWritablePty = terminalSendPtyGuard(
+          runtime,
+          params.terminal,
+          localPty,
+          params.requireStartupDialog
+        )
         const mobileFloorClientId = resolveMobileFloorClientId(driver, canonicalClient)
         const mobileFloorClaim: MobileInputFloorClaimHolder = { current: null }
         const beforeWrite =
           assertSequenceBinding ||
           assertSendPreconditions ||
-          assertStartupDialogCurrent ||
+          assertWritablePty ||
           (orchestrationMutation && params.agentPrompt === true)
             ? async (ptyId?: string): Promise<void> => {
                 assertSequenceBinding?.(ptyId)
                 await assertSendPreconditions?.(ptyId)
                 assertSequenceBinding?.(ptyId)
-                assertStartupDialogCurrent?.(ptyId)
+                assertWritablePty?.(ptyId)
                 if (orchestrationMutation && params.agentPrompt === true) {
                   markMutationEffectPossible?.()
                 }

@@ -1,18 +1,19 @@
 import { waitForPromiseWithSignal } from '../../../../src/shared/concurrency/abort-signal-reason'
 import { secretKeyError, secretKeyParams } from '../bridge/native-capabilities/bridge-secret-keys'
-import { readStoredCustomKeys } from '../../terminal/key-input/terminal-custom-keys'
 import {
-  resolveCustomKeyInput,
-  storeSecretKey
-} from '../../terminal/key-input/terminal-secret-keys'
+  readStoredCustomKeys,
+  removeCustomKey,
+  type CustomKey
+} from '../../terminal/key-input/terminal-custom-keys'
+import { resolveCustomKeyInput } from '../../terminal/key-input/terminal-secret-keys'
+import { AppState, Platform } from 'react-native'
 import { OrcaSecretKeys } from '../../../modules/orca-secret-keys/src'
 import { terminalInputSend } from '../../terminal/host-operations/mobile-terminal-operations'
-import { buildTerminalSendParams } from '../../terminal/input-delivery/terminal-send-request'
 import {
-  sameSecretKeyRoute,
-  secretKeySendOptions,
-  type SecretKeyRoute
-} from '../../terminal/key-input/secret-key-route'
+  buildTerminalSendParams,
+  TERMINAL_INPUT_SEND_OPTIONS
+} from '../../terminal/input-delivery/terminal-send-request'
+import type { SecretKeyRoute } from '../../terminal/key-input/secret-key-route'
 
 let sequence = 0
 const TICKET_LIFETIME_MS = 10_000
@@ -22,10 +23,13 @@ const failed = { ok: false, code: 'ERR_SEND_FAILED' }
 
 // Keep the unlocked bytes in this document's native session until the page confirms its terminal.
 export function createSecretKeySession(
-  route: (executionHost: `runtime:${string}` | null) => Promise<SecretKeyRoute | null>,
+  route: (executionHost: string | null) => SecretKeyRoute | null | Promise<SecretKeyRoute | null>,
   deviceToken: () => string | null,
-  current: () => boolean
+  current: () => boolean,
+  openEditor?: (key: CustomKey | undefined, stillCurrent: () => boolean) => boolean,
+  readScope?: () => string
 ) {
+  let revision = 0
   let pending:
     | {
         ticket: number
@@ -46,14 +50,15 @@ export function createSecretKeySession(
   }
 
   async function serve(params: unknown) {
-    if (!OrcaSecretKeys || !current()) {
+    if (Platform.OS !== 'android' || !OrcaSecretKeys || !current()) {
       return unavailable
     }
-    const request = secretKeyParams.parse(params)
+    const parsed = secretKeyParams.safeParse(params)
+    if (!parsed.success) {
+      return unavailable
+    }
+    const request = parsed.data
     try {
-      if (request.action === 'available') {
-        return OrcaSecretKeys.canAuthenticate() ? { ok: true } : unavailable
-      }
       if ('ticket' in request) {
         const entry = pending
         if (!entry || request.ticket !== entry.ticket) {
@@ -98,45 +103,57 @@ export function createSecretKeySession(
           }
         }
       }
-      const keys = await readStoredCustomKeys()
-      const key = keys.find((item) => item.id === request.id)
-      if (!current()) {
-        return cancelled
-      }
-      if (request.action !== 'authorize') {
-        if (key) {
-          return unavailable
-        }
-        if (request.action === 'delete') {
-          if (pending?.id === request.id) {
-            clear()
-          }
-          await OrcaSecretKeys.deleteSecret(request.id)
-        } else {
-          await storeSecretKey(request.id, request.label, request.value)
-        }
-        return { ok: true }
-      }
-      if (!key?.secret) {
-        return { ok: false, code: 'ERR_SECRET_MISSING' }
-      }
-      const target = await route(request.executionHost)
-      if (!target?.name.trim() || !current()) {
+      const requestRevision = revision
+      const requestScope = readScope?.()
+      const target = await route(request.action === 'authorize' ? request.executionHost : null)
+      if (!target?.name.trim()) {
         return cancelled
       }
       const { client, name } = target
       const generation = client.getGeneration?.()
       const connected = client.getLastConnectedAt()
+      const path = client.getActivePath?.()
       const token = deviceToken()
       const valid = () =>
         current() &&
-        target.installationCurrent?.() !== false &&
+        revision === requestRevision &&
+        readScope?.() === requestScope &&
+        AppState.currentState === 'active' &&
+        token !== null &&
+        connected !== null &&
         deviceToken() === token &&
         client.getState() === 'connected' &&
+        client.getActivePath?.() === path &&
         client.getGeneration?.() === generation &&
         client.getLastConnectedAt() === connected
       if (!valid()) {
         return cancelled
+      }
+      if (request.action === 'available') {
+        return OrcaSecretKeys.canAuthenticate() ? { ok: true } : unavailable
+      }
+      const keys = await readStoredCustomKeys()
+      const key = keys.find((item) => item.id === request.id && item.secret)
+      if (!valid()) {
+        return cancelled
+      }
+      if (request.action === 'edit') {
+        if (request.id && !key) {
+          return { ok: false, code: 'ERR_SECRET_MISSING' }
+        }
+        return OrcaSecretKeys.canAuthenticate() && openEditor?.(key, valid)
+          ? { ok: true }
+          : unavailable
+      }
+      if (!key) {
+        return { ok: false, code: 'ERR_SECRET_MISSING' }
+      }
+      if (request.action === 'delete') {
+        if (pending?.id === key.id) {
+          clear()
+        }
+        await removeCustomKey(key.id)
+        return { ok: true }
       }
       const { bytes } = await resolveCustomKeyInput(key, name)
       if (!valid()) {
@@ -146,16 +163,24 @@ export function createSecretKeySession(
       const ticket = ++sequence
       const expires = Date.now() + TICKET_LIFETIME_MS
       const canSend = () => pending?.ticket === ticket && valid() && Date.now() < expires
+      const validation = new AbortController()
       const validate = async () => {
         const stored = (await readStoredCustomKeys()).some(
-          (item) => item.id === key.id && item.secret
+          (item) => item.id === key.id && item.secret && item.secretStoreId === key.secretStoreId
         )
         const destination = await route(request.executionHost)
-        return stored && sameSecretKeyRoute(target, destination) && canSend()
+        return stored && destination?.client === client && destination.name === name && canSend()
       }
       const send = async () => {
-        if (!canSend()) {
-          return cancelled
+        try {
+          if (!(await waitForPromiseWithSignal(validate(), validation.signal))) {
+            return cancelled
+          }
+        } catch (error) {
+          if (validation.signal.aborted) {
+            return cancelled
+          }
+          throw error
         }
         let cancelledBeforeWrite = false
         try {
@@ -168,10 +193,11 @@ export function createSecretKeySession(
                 enter: false,
                 deviceToken: token
               }),
-              requireWriteSettlement: true
+              requireWriteSettlement: true,
+              requireLocalPty: true
             },
             {
-              ...secretKeySendOptions(target),
+              ...TERMINAL_INPUT_SEND_OPTIONS,
               beforeSend: () => {
                 if (!canSend()) {
                   cancelledBeforeWrite = true
@@ -189,7 +215,7 @@ export function createSecretKeySession(
         ticket,
         id: key.id,
         state: 'issued',
-        validation: new AbortController(),
+        validation,
         validate,
         send,
         timer: setTimeout(clear, TICKET_LIFETIME_MS)
@@ -200,5 +226,11 @@ export function createSecretKeySession(
       return { ok: false, code: secretKeyError.safeParse(code).data ?? 'ERR_SECRET_FAILED' }
     }
   }
-  return { serve, dispose: clear }
+  return {
+    serve,
+    dispose: () => {
+      revision++
+      clear()
+    }
+  }
 }

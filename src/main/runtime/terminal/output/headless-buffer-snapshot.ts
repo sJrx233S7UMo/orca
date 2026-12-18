@@ -1,3 +1,4 @@
+import { isRemoteExecutionHostPtyId } from '../../../../shared/execution-host/remote-execution-host-pty-id'
 import type { TerminalIdentityReadContext } from '../query/terminal-identity-read-context'
 import { OrcaRuntimeWithRestoredAgentDialogScreen } from './restored-agent-dialog-screen'
 import type { TerminalOscLinkRange } from '../../../../shared/terminal/links/terminal-osc-link-ranges'
@@ -210,6 +211,20 @@ export abstract class OrcaRuntimeWithSerializeHeadlessTerminalBuffer extends Orc
       throw new Error('terminal_handle_stale')
     }
     return { ptyId: leaf.ptyId }
+  }
+
+  getDirectLocalPtyForHandle(handle: string): string | null {
+    const ptyId = this.resolveLiveLeafForHandle(handle)?.ptyId
+    if (!ptyId || isRemoteExecutionHostPtyId(ptyId)) {
+      return null
+    }
+    const pty = this.ptysById.get(ptyId)
+    return pty?.connected &&
+      pty.connectionId === null &&
+      pty.isWsl !== true &&
+      pty.wslDistro === null
+      ? ptyId
+      : null
   }
 
   protected resolveRemotePaneTerminalHandle(ptyId: string) {

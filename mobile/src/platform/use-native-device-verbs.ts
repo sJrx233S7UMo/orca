@@ -1,3 +1,4 @@
+import { SECRET_KEY_VERB } from '../mobile-web-shell/bridge/native-capabilities/bridge-secret-keys'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type {
   BridgeHostFileVerb,
@@ -61,7 +62,7 @@ export function useNativeDeviceVerbs(
   useEffect(() => () => speech.dispose(), [speech])
   return useMemo(
     () => (verb, params) => {
-      if (verb === 'native.terminal.secret') {
+      if (verb === SECRET_KEY_VERB) {
         return Promise.reject(new Error('Secret keys require a bound session'))
       }
       if (verb === 'native.clipboard.write' || verb === 'native.clipboard.read') {

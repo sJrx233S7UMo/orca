@@ -1,3 +1,4 @@
+import type { CustomKey } from '../../terminal/key-input/terminal-custom-keys'
 import type { HostStatusReply } from '../../transport/hosts/host-status-reply-schema'
 import type {
   ConnectorLinkDeepLink,
@@ -15,8 +16,7 @@ import type {
   OrcaMobileWebShellViewHandle
 } from '../../../modules/orca-mobile-web-shell/src/index'
 import { SECRET_KEY_VERB } from '../bridge/native-capabilities/bridge-secret-keys'
-import { secretKeyRoute } from '../../terminal/key-input/secret-key-route'
-import { createSecretKeySession } from '../native-capabilities/serve-secret-key'
+import { createPageSecretKeySession } from '../native-capabilities/page-secret-key-session'
 import { useHostClient } from '../../transport/connection/host-client-hooks'
 import { createBridgeDiagnosticReporter } from '../diagnostics/bridge-diagnostic-log'
 import { bridgeDiagnosticLine } from '../diagnostics/shell-bridge-log-lines'
@@ -109,6 +109,8 @@ export type MobileWebShellBridgeArgs = {
   ownsHostArea?: boolean
   /** The status this connection's verdict proved for the shown document; null holds desktop-bound frames. */
   hostStatus?: HostStatusReply | null
+  isFocused: () => boolean
+  openSecretKeyEditor: (key: CustomKey | undefined, current: () => boolean) => boolean
   onNavigate: (href: string, replace: boolean) => void
   onExternalLink: (url: string) => void
   onHaptic: (kind: BridgeHapticsKind) => void
@@ -176,20 +178,15 @@ export function useMobileWebShellBridge(args: MobileWebShellBridgeArgs): MobileW
     }
     const latest = argsRef.current
     // Read callbacks from the current committed ref; captured render closures would outlive their screen state.
-    const secrets = createSecretKeySession(
-      (executionHost) =>
-        secretKeyRoute(
-          client,
-          snapshot.host.name,
-          argsRef.current.hostStatus?.capabilities ?? [],
-          executionHost
-        ),
+    const secrets = createPageSecretKeySession(
+      client,
+      snapshot.host.name,
+      () => argsRef.current,
       () => clientIdRef.current,
-      () =>
+      (): boolean =>
         hostRef.current?.host === host &&
         argsRef.current.hostId === latest.hostId &&
-        clientRef.current === client &&
-        argsRef.current.hostStatus != null
+        clientRef.current === client
     )
 
     const host = createBridgeHost({
@@ -228,6 +225,7 @@ export function useMobileWebShellBridge(args: MobileWebShellBridgeArgs): MobileW
         }
       }),
       ...latestBridgeCallbacks(argsRef),
+      onPageLocation: secrets.onPageLocation,
       serveNativeVerb: (verb, params) =>
         verb === SECRET_KEY_VERB
           ? secrets.serve(params)

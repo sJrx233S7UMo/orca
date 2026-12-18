@@ -65,3 +65,53 @@ describe('mobile terminal driver identity boundary', () => {
     }
   })
 })
+
+it('admits protected input only on a live PTY belonging to the paired host', async () => {
+  const runtime = new OrcaRuntimeService()
+  const writes: string[] = []
+  runtime.setPtyController({
+    write: (_pty, text) => {
+      writes.push(text)
+      return true
+    },
+    kill: () => true,
+    getForegroundProcess: async () => 'bash'
+  })
+  runtime.registerPty('local-pty', 'local-worktree')
+  runtime.registerPty('remote-pty', 'remote-worktree', 'ssh-host')
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: issue handles for the registered fixture PTYs.
+  const internals = runtime as unknown as {
+    issuePtyHandle: (pty: unknown) => string
+    ptysById: Map<string, unknown>
+  }
+  const dispatcher = new RpcDispatcher({ runtime, methods: TERMINAL_SEND_METHODS })
+  const send = (pty: string) =>
+    dispatcher.dispatch(
+      {
+        id: pty,
+        authToken: '',
+        method: 'terminal.send',
+        params: {
+          terminal: internals.issuePtyHandle(internals.ptysById.get(pty)),
+          text: 'dummy',
+          requireLocalPty: true
+        }
+      },
+      { callerScope: { kind: 'mobile', delegated: false } }
+    )
+
+  try {
+    expect(await send('remote-pty')).toMatchObject({
+      ok: true,
+      result: { send: { accepted: false, bytesWritten: 0 } }
+    })
+    expect(await send('local-pty')).toMatchObject({
+      ok: true,
+      result: { send: { accepted: true } }
+    })
+    expect(writes).toEqual(['dummy'])
+  } finally {
+    await runtime.onPtyExit('local-pty', 0)
+    await runtime.onPtyExit('remote-pty', 0)
+  }
+})
